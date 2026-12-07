@@ -1651,3 +1651,49 @@ def test_agent_fs_path_leaves_host_paths_to_fs_path(monkeypatch, tmp_path):
     assert web_server_files._agent_fs_path("note.txt", cwd=str(tmp_path)) == target.resolve()
     assert web_server_files._agent_container_path("//server/share/x") is None
     assert web_server_files._agent_container_path("C:/data/x") is None
+
+
+def test_fs_path_translates_a_native_drive_path_under_wsl(monkeypatch):
+    """#162793: a Windows-hosted Desktop's ``D:\\...`` reaches the WSL backend as ``/mnt/d/...``.
+
+    Without the translation POSIX reads the drive path as a session-relative name, which the
+    endpoint answers with 400 "Session working directory is unavailable" (or 404s on a literal
+    ``D:\\...`` child of the cwd).
+    """
+    import hermes_constants
+    from hermes_cli import web_server_files
+
+    monkeypatch.setattr(web_server_files.os, "name", "posix")
+    monkeypatch.setattr(hermes_constants, "is_wsl", lambda: True)
+    seen: dict[str, str] = {}
+
+    def fake_resolve(raw, *, cwd=None):
+        seen["raw"] = raw
+        return Path("/mnt/d/Workspace/demo/design.md")
+
+    monkeypatch.setattr(web_server_files, "_resolve_fs_candidate", fake_resolve)
+
+    resolved = web_server_files._fs_path(r"D:\Workspace\demo\design.md")
+
+    assert seen["raw"] == "/mnt/d/Workspace/demo/design.md"
+    assert str(resolved) == "/mnt/d/Workspace/demo/design.md"
+
+
+def test_fs_path_leaves_a_drive_path_alone_when_the_backend_is_not_wsl(monkeypatch):
+    """The translation is WSL-only: a plain POSIX host keeps its existing behaviour."""
+    import hermes_constants
+    from hermes_cli import web_server_files
+
+    monkeypatch.setattr(web_server_files.os, "name", "posix")
+    monkeypatch.setattr(hermes_constants, "is_wsl", lambda: False)
+    seen: dict[str, str] = {}
+
+    def fake_resolve(raw, *, cwd=None):
+        seen["raw"] = raw
+        return Path("/srv/app/design.md")
+
+    monkeypatch.setattr(web_server_files, "_resolve_fs_candidate", fake_resolve)
+
+    web_server_files._fs_path(r"D:\Workspace\demo\design.md")
+
+    assert seen["raw"] == r"D:\Workspace\demo\design.md"

@@ -89,6 +89,18 @@ def _fs_path(raw_path: str, *, cwd: str | None = None, decode_fallback: bool = T
             from terminal_backends.local import _msys_to_windows_path
 
             raw = _msys_to_windows_path(raw)
+        else:
+            # A Windows-hosted Desktop sends native drive paths (D:\Workspace\x.md) to a
+            # backend running in WSL. POSIX reads that as a session-relative name, so the
+            # lookup 400s ("session working directory is unavailable") or resolves to a
+            # literal child of the cwd and 404s (issue #162793). UNC targets are not
+            # translated here: they keep their own same-distro, fail-closed gate (#129326).
+            from hermes_constants import is_wsl, windows_path_to_wsl
+
+            if is_wsl():
+                translated = windows_path_to_wsl(raw)
+                if translated is not None:
+                    raw = translated
         candidate = _resolve_fs_candidate(raw, cwd=cwd)
         # A remote client hop may percent-encode a path on top of HTTP's own
         # decoding, so a non-ASCII name can arrive as a literal "%E5%8D%8A..."
