@@ -10,6 +10,7 @@ import urllib.request
 from contextlib import contextmanager
 from dataclasses import dataclass
 from fastapi import HTTPException, Request
+from hermes_constants import is_wsl, windows_path_to_wsl
 from pathlib import Path
 from typing import Any, Dict, Iterator, Optional
 
@@ -74,6 +75,29 @@ def _file_url_path(url: str) -> str:
     return urllib.request.url2pathname(uri_path)
 
 
+def _translate_client_path(raw: str, *, windows_host: bool, wsl_host: bool) -> str:
+    """Return a client-supplied path spelled so this host's ``Path`` can resolve it.
+
+    A Desktop client on Windows sends native drive paths, and ``file:`` decoding leaves the
+    ``/D:/...`` spelling of the same thing. A backend that runs on Windows itself, in WSL, or on
+    a plain POSIX host reads each spelling differently, so the translation is host-specific.
+    Anything unrecognisable comes back unchanged and the caller's usual 400/404 applies.
+    """
+    if windows_host:
+        # MEDIA links can reuse Git Bash paths; native Path would read /c/ as C:\c\.
+        from terminal_backends.local import _msys_to_windows_path
+
+        return _msys_to_windows_path(raw)
+    if wsl_host:
+        # POSIX reads ``D:\...`` as a session-relative name and 400s or 404s (issue #162793);
+        # a ``file:`` URL of the same path arrives as ``/D:/...``, so try both spellings.
+        for candidate in (raw, raw[1:]) if raw[:1] == "/" else (raw,):
+            translated = windows_path_to_wsl(candidate)
+            if translated is not None:
+                return translated
+    return raw
+
+
 def _fs_path(raw_path: str, *, cwd: str | None = None, decode_fallback: bool = True) -> Path:
     raw = str(raw_path or "").strip()
     if not raw:
@@ -84,11 +108,11 @@ def _fs_path(raw_path: str, *, cwd: str | None = None, decode_fallback: bool = T
         from_url = raw.lower().startswith("file:")
         if from_url:
             raw = _file_url_path(raw)
-        elif os.name == "nt":
-            # MEDIA links can reuse Git Bash paths; native Path would read /c/ as C:\c\.
-            from terminal_backends.local import _msys_to_windows_path
-
-            raw = _msys_to_windows_path(raw)
+        if os.name == "nt":
+            if not from_url:  # a decoded file: URL is already a native path
+                raw = _translate_client_path(raw, windows_host=True, wsl_host=False)
+        elif is_wsl():
+            raw = _translate_client_path(raw, windows_host=False, wsl_host=True)
         candidate = _resolve_fs_candidate(raw, cwd=cwd)
         # A remote client hop may percent-encode a path on top of HTTP's own
         # decoding, so a non-ASCII name can arrive as a literal "%E5%8D%8A..."

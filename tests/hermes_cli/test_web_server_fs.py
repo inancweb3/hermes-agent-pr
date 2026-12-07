@@ -1651,3 +1651,59 @@ def test_agent_fs_path_leaves_host_paths_to_fs_path(monkeypatch, tmp_path):
     assert web_server_files._agent_fs_path("note.txt", cwd=str(tmp_path)) == target.resolve()
     assert web_server_files._agent_container_path("//server/share/x") is None
     assert web_server_files._agent_container_path("C:/data/x") is None
+
+
+def test_translate_client_path_maps_a_drive_path_on_wsl():
+    """#162793: a Windows-hosted Desktop's ``D:\\...`` reaches a WSL backend as ``/mnt/d/...``.
+
+    Without the translation POSIX reads the drive path as a session-relative name, so the
+    endpoint answers 400 "Session working directory is unavailable" or 404s on a literal
+    ``D:\\...`` child of the cwd.
+    """
+    from hermes_cli.web_server_files import _translate_client_path
+
+    assert _translate_client_path(
+        r"D:\Workspace\demo\design.md", windows_host=False, wsl_host=True
+    ) == "/mnt/d/Workspace/demo/design.md"
+
+
+def test_translate_client_path_maps_the_file_url_spelling_on_wsl():
+    """``file:///D:/...`` decodes to ``/D:/...`` on POSIX: the same drive path, one slash over."""
+    from hermes_cli.web_server_files import _translate_client_path
+
+    assert _translate_client_path(
+        "/D:/Workspace/demo/design.md", windows_host=False, wsl_host=True
+    ) == "/mnt/d/Workspace/demo/design.md"
+
+
+def test_translate_client_path_leaves_names_it_cannot_map_alone():
+    """A non-WSL host rewrites nothing, and WSL keeps UNC, drive-relative and POSIX names."""
+    from hermes_cli.web_server_files import _translate_client_path
+
+    hosts = [
+        {"windows_host": False, "wsl_host": False},
+        {"windows_host": False, "wsl_host": True},
+    ]
+    untouched = (
+        r"\\wsl.localhost\Ubuntu\home\iw\notes.md",
+        "//server/share/notes.md",
+        "D:foo",
+        "/home/iw/notes.md",
+        "/mnt/d/notes.md",
+        "relative/notes.md",
+    )
+    for host in hosts:
+        for raw in untouched:
+            assert _translate_client_path(raw, **host) == raw
+
+
+@pytest.mark.platforms("linux")
+def test_fs_path_hands_a_wsl_backend_the_mnt_path(monkeypatch):
+    """The translation is wired into ``_fs_path`` itself, not merely available beside it."""
+    from hermes_cli import web_server_files
+
+    monkeypatch.setattr(web_server_files, "is_wsl", lambda: True)
+
+    resolved = web_server_files._fs_path(r"D:\Workspace\demo\design.md")
+
+    assert resolved == Path("/mnt/d/Workspace/demo/design.md").resolve(strict=False)
